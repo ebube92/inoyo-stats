@@ -94,10 +94,10 @@ export async function fetchAllData(): Promise<{
       .limit(200),
   ]);
 
-  if (periodsRes.error) throw periodsRes.error;
-  if (playersRes.error) throw playersRes.error;
-  if (eventsRes.error) throw eventsRes.error;
-  if (logsRes.error) throw logsRes.error;
+  if (periodsRes.error) throw new Error(periodsRes.error.message);
+  if (playersRes.error) throw new Error(playersRes.error.message);
+  if (eventsRes.error) throw new Error(eventsRes.error.message);
+  if (logsRes.error) throw new Error(logsRes.error.message);
 
   return {
     periods: (periodsRes.data ?? []) as Period[],
@@ -138,7 +138,7 @@ export async function createPlayer(name: string): Promise<Player> {
     if (error.code === '23505') {
       throw new Error(`${trimmed} is already in the squad.`);
     }
-    throw error;
+    throw new Error(error.message);
   }
   return data as Player;
 }
@@ -153,7 +153,7 @@ export async function deletePlayer(playerId: string): Promise<void> {
   }
 
   const { error } = await supabase.from('players').delete().eq('id', playerId);
-  if (error) throw error;
+  if (error) throw new Error(error.message);
 }
 
 export async function createPeriod(input: {
@@ -188,7 +188,7 @@ export async function createPeriod(input: {
     .select()
     .single();
 
-  if (error) throw error;
+  if (error) throw new Error(error.message);
   return data as Period;
 }
 
@@ -229,7 +229,7 @@ async function recordActivityLog(input: {
     .select()
     .single();
 
-  if (error) throw error;
+  if (error) throw new Error(error.message);
   return data as ActivityLog;
 }
 
@@ -272,7 +272,7 @@ export async function addStatEvent(input: {
     .select()
     .single();
 
-  if (error) throw error;
+  if (error) throw new Error(error.message);
 
   const log = await recordActivityLog({
     period_id: input.period_id,
@@ -310,7 +310,7 @@ export async function deleteStatEvent(input: {
     .from('stat_events')
     .delete()
     .eq('id', input.eventId);
-  if (error) throw error;
+  if (error) throw new Error(error.message);
 
   return recordActivityLog({
     period_id: input.period_id,
