@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Clock, History, MinusCircle, PlusCircle } from 'lucide-react';
+import { CalendarCheck, Clock, History, MinusCircle, PlusCircle } from 'lucide-react';
 import type { ActivityLog } from '../types';
 
 interface ActivityLogPanelProps {
@@ -49,13 +49,26 @@ export function ActivityLogPanel({ logs, periodName }: ActivityLogPanelProps) {
         <>
           <ul className="divide-y divide-slate-800/70">
             {visibleLogs.map((log) => {
+              const isMatch = log.stat_type === 'match';
               const isAdded = log.action === 'added';
+              const isRemoved = log.action === 'removed';
               const isGoal = log.stat_type === 'goal';
-              const badgeClasses = !isAdded
+
+              const badgeClasses = isRemoved
                 ? 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/25'
-                : isGoal
-                  ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/25'
-                  : 'bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/25';
+                : isMatch
+                  ? 'bg-violet-500/15 text-violet-300 ring-1 ring-violet-500/25'
+                  : isGoal
+                    ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/25'
+                    : 'bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/25';
+
+              const badgeLabel = isMatch
+                ? log.action === 'updated'
+                  ? 'Match Updated'
+                  : isRemoved
+                    ? 'Match Cleared'
+                    : 'Match Logged'
+                : `${isAdded ? '+1' : '-1'} ${isGoal ? 'Goal' : 'Assist'}`;
 
               return (
                 <li
@@ -66,12 +79,14 @@ export function ActivityLogPanel({ logs, periodName }: ActivityLogPanelProps) {
                     <span
                       className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-semibold ${badgeClasses}`}
                     >
-                      {isAdded ? (
+                      {isMatch ? (
+                        <CalendarCheck className="h-3.5 w-3.5" />
+                      ) : isAdded ? (
                         <PlusCircle className="h-3.5 w-3.5" />
                       ) : (
                         <MinusCircle className="h-3.5 w-3.5" />
                       )}
-                      {isAdded ? '+1' : '-1'} {isGoal ? 'Goal' : 'Assist'}
+                      {badgeLabel}
                     </span>
                     <span className="font-medium text-slate-100">{log.player_name}</span>
                     <span className="text-xs text-slate-400">by {log.actor}</span>

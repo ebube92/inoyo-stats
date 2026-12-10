@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Calendar,
+  CalendarCheck,
   Cloud,
   CloudOff,
   Crown,
@@ -21,12 +22,14 @@ import {
   deletePlayer,
   deleteStatEvent,
   fetchAllData,
+  saveMatchDay,
 } from './lib/statsService';
-import type { ActivityLog, Period, Player, StatEvent, StatType } from './types';
+import type { ActivityLog, MatchDay, Period, Player, StatEvent, StatType } from './types';
 import { NewPeriodModal } from './components/NewPeriodModal';
 import { StatsTable, type PlayerRow } from './components/StatsTable';
 import { PinUnlockModal } from './components/PinUnlockModal';
 import { ActivityLogPanel } from './components/ActivityLogPanel';
+import { LogMatchModal } from './components/LogMatchModal';
 
 const SESSION_UNLOCK_KEY = 'inoyo_stats_unlocked_v1';
 const SESSION_EDITOR_KEY = 'inoyo_stats_editor_v1';
@@ -59,6 +62,7 @@ export default function App() {
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('');
   const [players, setPlayers] = useState<Player[]>([]);
   const [events, setEvents] = useState<StatEvent[]>([]);
+  const [matchDays, setMatchDays] = useState<MatchDay[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
 
   const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
@@ -84,6 +88,7 @@ export default function App() {
   const [busyPlayerId, setBusyPlayerId] = useState<string | null>(null);
   const [isPeriodModalOpen, setIsPeriodModalOpen] = useState(false);
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
+  const [isMatchModalOpen, setIsMatchModalOpen] = useState(false);
   const [toast, setToast] = useState<UndoToast | null>(null);
 
   useEffect(() => {
@@ -96,6 +101,7 @@ export default function App() {
         setPeriods(data.periods);
         setPlayers(data.players);
         setEvents(data.events);
+        setMatchDays(data.matchDays);
         setLogs(data.logs);
         if (data.periods.length > 0) {
           setSelectedPeriodId(data.periods[0].id);
@@ -154,6 +160,14 @@ export default function App() {
     [events, selectedPeriodId, activeTab]
   );
 
+  const periodMatchDays = useMemo(
+    () =>
+      matchDays
+        .filter((md) => md.period_id === selectedPeriodId)
+        .sort((a, b) => b.match_date.localeCompare(a.match_date)),
+    [matchDays, selectedPeriodId]
+  );
+
   const periodLogs = useMemo(
     () => logs.filter((l) => l.period_id === selectedPeriodId),
     [logs, selectedPeriodId]
@@ -162,6 +176,7 @@ export default function App() {
   const rows: PlayerRow[] = useMemo(() => {
     const countMap = new Map<string, number>();
     const latestEventMap = new Map<string, string>();
+    const gamesPlayedMap = new Map<string, number>();
 
     for (const ev of periodEvents) {
       countMap.set(ev.player_id, (countMap.get(ev.player_id) ?? 0) + 1);
@@ -170,17 +185,25 @@ export default function App() {
       }
     }
 
+    for (const md of periodMatchDays) {
+      for (const pid of md.player_ids) {
+        gamesPlayedMap.set(pid, (gamesPlayedMap.get(pid) ?? 0) + 1);
+      }
+    }
+
     return players
       .map((player) => ({
         player,
         count: countMap.get(player.id) ?? 0,
+        gamesPlayed: gamesPlayedMap.get(player.id) ?? 0,
         latestEventId: latestEventMap.get(player.id) ?? null,
       }))
       .sort((a, b) => {
         if (b.count !== a.count) return b.count - a.count;
+        if (b.gamesPlayed !== a.gamesPlayed) return b.gamesPlayed - a.gamesPlayed;
         return a.player.name.localeCompare(b.player.name);
       });
-  }, [players, periodEvents]);
+  }, [players, periodEvents, periodMatchDays]);
 
   const totalCount = periodEvents.length;
   const topLeader = rows.length > 0 && rows[0].count > 0 ? rows[0] : null;
@@ -283,6 +306,12 @@ export default function App() {
       await deletePlayer(player.id);
       setPlayers((prev) => prev.filter((p) => p.id !== player.id));
       setEvents((prev) => prev.filter((e) => e.player_id !== player.id));
+      setMatchDays((prev) =>
+        prev.map((md) => ({
+          ...md,
+          player_ids: md.player_ids.filter((id) => id !== player.id),
+        }))
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove player.');
     } finally {
@@ -299,6 +328,32 @@ export default function App() {
     const created = await createPeriod(input);
     setPeriods((prev) => [created, ...prev]);
     setSelectedPeriodId(created.id);
+  }
+
+  async function handleSaveMatchDay(input: {
+    match_date: string;
+    player_ids: string[];
+  }) {
+    if (!isUnlocked || !selectedPeriodId) return;
+    const { matchDay, removedMatchDayId, log } = await saveMatchDay({
+      period_id: selectedPeriodId,
+      match_date: input.match_date,
+      player_ids: input.player_ids,
+      actor: editorName || 'Admin',
+    });
+
+    if (removedMatchDayId) {
+      setMatchDays((prev) => prev.filter((md) => md.id !== removedMatchDayId));
+    } else if (matchDay) {
+      setMatchDays((prev) => {
+        const exists = prev.some((md) => md.id === matchDay.id);
+        if (exists) {
+          return prev.map((md) => (md.id === matchDay.id ? matchDay : md));
+        }
+        return [matchDay, ...prev];
+      });
+    }
+    setLogs((prev) => [log, ...prev]);
   }
 
   const isGoals = activeTab === 'goal';
@@ -389,21 +444,34 @@ export default function App() {
               </select>
               {activePeriod && (
                 <p className="truncate text-xs text-slate-400">
-                  {formatDateRange(activePeriod)}
+                  {formatDateRange(activePeriod)} · {periodMatchDays.length}{' '}
+                  {periodMatchDays.length === 1 ? 'match day' : 'match days'}
                 </p>
               )}
             </div>
           </div>
 
           {isUnlocked && (
-            <button
-              type="button"
-              onClick={() => setIsPeriodModalOpen(true)}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              New Period
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsMatchModalOpen(true)}
+                disabled={!selectedPeriodId}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-500 px-3 py-2 text-xs font-semibold text-white transition hover:bg-violet-400 disabled:opacity-40"
+              >
+                <CalendarCheck className="h-3.5 w-3.5" />
+                Log Match Day
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsPeriodModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New Period
+              </button>
+            </div>
           )}
         </section>
 
@@ -567,6 +635,15 @@ export default function App() {
         initialName={editorName}
         onClose={() => setIsPinModalOpen(false)}
         onUnlock={handleUnlock}
+      />
+
+      {/* Log Match Day Modal */}
+      <LogMatchModal
+        isOpen={isMatchModalOpen}
+        players={players}
+        periodMatchDays={periodMatchDays}
+        onClose={() => setIsMatchModalOpen(false)}
+        onSave={handleSaveMatchDay}
       />
     </div>
   );
