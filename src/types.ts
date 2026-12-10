@@ -1,5 +1,6 @@
 export type StatType = 'goal' | 'assist';
-export type ActivityAction = 'added' | 'removed';
+export type ActivityStatType = StatType | 'match';
+export type ActivityAction = 'added' | 'removed' | 'updated';
 
 export interface Period {
   id: string;
@@ -23,11 +24,20 @@ export interface StatEvent {
   created_at: string;
 }
 
+export interface MatchDay {
+  id: string;
+  period_id: string;
+  match_date: string;
+  actor: string;
+  created_at: string;
+  player_ids: string[];
+}
+
 export interface ActivityLog {
   id: string;
   period_id: string;
   player_name: string;
-  stat_type: StatType;
+  stat_type: ActivityStatType;
   action: ActivityAction;
   actor: string;
   created_at: string;

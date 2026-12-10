@@ -4,6 +4,7 @@ import type { Player, StatType } from '../types';
 export interface PlayerRow {
   player: Player;
   count: number;
+  gamesPlayed: number;
   latestEventId: string | null;
 }
 
@@ -56,16 +57,21 @@ export function StatsTable({
         <table className="w-full border-collapse text-left">
           <thead>
             <tr className="border-b border-slate-800 bg-slate-900/90 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              <th className="w-14 py-3.5 pl-4 pr-2">#</th>
+              <th className="w-12 py-3.5 pl-4 pr-2">#</th>
               <th className="px-3 py-3.5">Player</th>
+              <th className="w-16 px-2 py-3.5 text-center" title="Games Played">
+                GP
+              </th>
               <th className="w-24 px-3 py-3.5 text-center">{label}</th>
-              {canEdit && <th className="py-3.5 pl-3 pr-4 text-right">Actions</th>}
+              {canEdit && <th className="py-3.5 pl-2 pr-4 text-right">Actions</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/70">
             {rows.map((row, idx) => {
               const rank = idx + 1;
               const isBusy = busyPlayerId === row.player.id;
+              const perGame =
+                row.gamesPlayed > 0 ? (row.count / row.gamesPlayed).toFixed(2) : null;
 
               let rankBadge = (
                 <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-800/80 text-xs font-semibold text-slate-400 tabular-nums">
@@ -102,21 +108,33 @@ export function StatsTable({
                   <td className="px-3 py-3.5">
                     <span className="font-medium text-slate-100">{row.player.name}</span>
                   </td>
-                  <td className="px-3 py-3.5 text-center">
-                    <span
-                      className={`inline-block min-w-[2.25rem] rounded-lg px-2.5 py-1 text-base font-bold tabular-nums ${
-                        row.count > 0
-                          ? isGoals
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : 'bg-sky-500/15 text-sky-300'
-                          : 'bg-slate-800/60 text-slate-500'
-                      }`}
-                    >
-                      {row.count}
+                  <td className="px-2 py-3.5 text-center">
+                    <span className="inline-block min-w-[2rem] rounded-lg bg-slate-800/70 px-2 py-1 text-sm font-semibold text-slate-300 tabular-nums">
+                      {row.gamesPlayed}
                     </span>
                   </td>
+                  <td className="px-3 py-3.5 text-center">
+                    <div className="inline-flex flex-col items-center">
+                      <span
+                        className={`inline-block min-w-[2.25rem] rounded-lg px-2.5 py-1 text-base font-bold tabular-nums ${
+                          row.count > 0
+                            ? isGoals
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-sky-500/15 text-sky-300'
+                            : 'bg-slate-800/60 text-slate-500'
+                        }`}
+                      >
+                        {row.count}
+                      </span>
+                      {perGame && (
+                        <span className="mt-0.5 text-[10px] text-slate-500 tabular-nums">
+                          {perGame}/g
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   {canEdit && (
-                    <td className="py-3.5 pl-3 pr-4">
+                    <td className="py-3.5 pl-2 pr-4">
                       <div className="flex items-center justify-end gap-2">
                         <button
                           type="button"

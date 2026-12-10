@@ -2,6 +2,8 @@ import { supabase } from './supabase';
 import type {
   ActivityAction,
   ActivityLog,
+  ActivityStatType,
+  MatchDay,
   Period,
   Player,
   StatEvent,
@@ -14,6 +16,7 @@ interface LocalStore {
   periods: Period[];
   players: Player[];
   events: StatEvent[];
+  matchDays: MatchDay[];
   logs: ActivityLog[];
 }
 
@@ -22,6 +25,15 @@ function makeId(): string {
     return crypto.randomUUID();
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function formatShortDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
 }
 
 function getDefaultStore(): LocalStore {
@@ -40,6 +52,7 @@ function getDefaultStore(): LocalStore {
     ],
     players: [],
     events: [],
+    matchDays: [],
     logs: [],
   };
 }
@@ -62,6 +75,7 @@ function readLocalStore(): LocalStore {
       periods: parsed.periods,
       players: parsed.players ?? [],
       events: parsed.events ?? [],
+      matchDays: parsed.matchDays ?? [],
       logs: parsed.logs ?? [],
     };
   } catch {
@@ -77,32 +91,56 @@ export async function fetchAllData(): Promise<{
   periods: Period[];
   players: Player[];
   events: StatEvent[];
+  matchDays: MatchDay[];
   logs: ActivityLog[];
 }> {
   if (!supabase) {
     return readLocalStore();
   }
 
-  const [periodsRes, playersRes, eventsRes, logsRes] = await Promise.all([
-    supabase.from('periods').select('*').order('start_date', { ascending: false }),
-    supabase.from('players').select('*').order('name', { ascending: true }),
-    supabase.from('stat_events').select('*').order('created_at', { ascending: false }),
-    supabase
-      .from('activity_logs')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(200),
-  ]);
+  const [periodsRes, playersRes, eventsRes, matchDaysRes, appearancesRes, logsRes] =
+    await Promise.all([
+      supabase.from('periods').select('*').order('start_date', { ascending: false }),
+      supabase.from('players').select('*').order('name', { ascending: true }),
+      supabase.from('stat_events').select('*').order('created_at', { ascending: false }),
+      supabase.from('match_days').select('*').order('match_date', { ascending: false }),
+      supabase.from('match_appearances').select('match_day_id, player_id'),
+      supabase
+        .from('activity_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(200),
+    ]);
 
   if (periodsRes.error) throw new Error(periodsRes.error.message);
   if (playersRes.error) throw new Error(playersRes.error.message);
   if (eventsRes.error) throw new Error(eventsRes.error.message);
+  if (matchDaysRes.error) throw new Error(matchDaysRes.error.message);
+  if (appearancesRes.error) throw new Error(appearancesRes.error.message);
   if (logsRes.error) throw new Error(logsRes.error.message);
+
+  const appearancesByMatch = new Map<string, string[]>();
+  for (const row of (appearancesRes.data ?? []) as {
+    match_day_id: string;
+    player_id: string;
+  }[]) {
+    const list = appearancesByMatch.get(row.match_day_id) ?? [];
+    list.push(row.player_id);
+    appearancesByMatch.set(row.match_day_id, list);
+  }
+
+  const matchDays: MatchDay[] = (
+    (matchDaysRes.data ?? []) as Omit<MatchDay, 'player_ids'>[]
+  ).map((md) => ({
+    ...md,
+    player_ids: appearancesByMatch.get(md.id) ?? [],
+  }));
 
   return {
     periods: (periodsRes.data ?? []) as Period[],
     players: (playersRes.data ?? []) as Player[],
     events: (eventsRes.data ?? []) as StatEvent[],
+    matchDays,
     logs: (logsRes.data ?? []) as ActivityLog[],
   };
 }
@@ -148,6 +186,10 @@ export async function deletePlayer(playerId: string): Promise<void> {
     const store = readLocalStore();
     store.players = store.players.filter((p) => p.id !== playerId);
     store.events = store.events.filter((e) => e.player_id !== playerId);
+    store.matchDays = store.matchDays.map((md) => ({
+      ...md,
+      player_ids: md.player_ids.filter((id) => id !== playerId),
+    }));
     writeLocalStore(store);
     return;
   }
@@ -195,7 +237,7 @@ export async function createPeriod(input: {
 async function recordActivityLog(input: {
   period_id: string;
   player_name: string;
-  stat_type: StatType;
+  stat_type: ActivityStatType;
   action: ActivityAction;
   actor: string;
 }): Promise<ActivityLog> {
@@ -319,4 +361,154 @@ export async function deleteStatEvent(input: {
     action: 'removed',
     actor: input.actor,
   });
+}
+
+export async function saveMatchDay(input: {
+  period_id: string;
+  match_date: string;
+  player_ids: string[];
+  actor: string;
+}): Promise<{ matchDay: MatchDay | null; removedMatchDayId: string | null; log: ActivityLog }> {
+  const uniquePlayerIds = Array.from(new Set(input.player_ids));
+  const actor = input.actor.trim() || 'Admin';
+  const dateLabel = formatShortDate(input.match_date);
+
+  if (!supabase) {
+    const store = readLocalStore();
+    const existingIndex = store.matchDays.findIndex(
+      (md) => md.period_id === input.period_id && md.match_date === input.match_date
+    );
+    const existing = existingIndex >= 0 ? store.matchDays[existingIndex] : null;
+
+    if (uniquePlayerIds.length === 0) {
+      if (!existing) {
+        throw new Error('Select at least one player who played on this day.');
+      }
+      store.matchDays.splice(existingIndex, 1);
+      writeLocalStore(store);
+      const log = await recordActivityLog({
+        period_id: input.period_id,
+        player_name: `${dateLabel} (cleared)`,
+        stat_type: 'match',
+        action: 'removed',
+        actor,
+      });
+      return { matchDay: null, removedMatchDayId: existing.id, log };
+    }
+
+    const matchDay: MatchDay = existing
+      ? { ...existing, actor, player_ids: uniquePlayerIds }
+      : {
+          id: makeId(),
+          period_id: input.period_id,
+          match_date: input.match_date,
+          actor,
+          created_at: new Date().toISOString(),
+          player_ids: uniquePlayerIds,
+        };
+
+    if (existingIndex >= 0) {
+      store.matchDays[existingIndex] = matchDay;
+    } else {
+      store.matchDays.unshift(matchDay);
+      store.matchDays.sort((a, b) => b.match_date.localeCompare(a.match_date));
+    }
+    writeLocalStore(store);
+
+    const log = await recordActivityLog({
+      period_id: input.period_id,
+      player_name: `${dateLabel} (${uniquePlayerIds.length} ${
+        uniquePlayerIds.length === 1 ? 'player' : 'players'
+      })`,
+      stat_type: 'match',
+      action: existing ? 'updated' : 'added',
+      actor,
+    });
+
+    return { matchDay, removedMatchDayId: null, log };
+  }
+
+  // Supabase mode: check if this match_date already exists in this period
+  const { data: existingRow, error: findError } = await supabase
+    .from('match_days')
+    .select('*')
+    .eq('period_id', input.period_id)
+    .eq('match_date', input.match_date)
+    .maybeSingle();
+
+  if (findError) throw new Error(findError.message);
+
+  if (uniquePlayerIds.length === 0) {
+    if (!existingRow) {
+      throw new Error('Select at least one player who played on this day.');
+    }
+    const { error: delError } = await supabase
+      .from('match_days')
+      .delete()
+      .eq('id', existingRow.id);
+    if (delError) throw new Error(delError.message);
+
+    const log = await recordActivityLog({
+      period_id: input.period_id,
+      player_name: `${dateLabel} (cleared)`,
+      stat_type: 'match',
+      action: 'removed',
+      actor,
+    });
+    return { matchDay: null, removedMatchDayId: existingRow.id as string, log };
+  }
+
+  let matchDayRow: Omit<MatchDay, 'player_ids'>;
+  if (existingRow) {
+    const { data: updated, error: updateErr } = await supabase
+      .from('match_days')
+      .update({ actor })
+      .eq('id', existingRow.id)
+      .select()
+      .single();
+    if (updateErr) throw new Error(updateErr.message);
+    matchDayRow = updated as Omit<MatchDay, 'player_ids'>;
+
+    const { error: clearErr } = await supabase
+      .from('match_appearances')
+      .delete()
+      .eq('match_day_id', matchDayRow.id);
+    if (clearErr) throw new Error(clearErr.message);
+  } else {
+    const { data: inserted, error: insertErr } = await supabase
+      .from('match_days')
+      .insert({
+        period_id: input.period_id,
+        match_date: input.match_date,
+        actor,
+      })
+      .select()
+      .single();
+    if (insertErr) throw new Error(insertErr.message);
+    matchDayRow = inserted as Omit<MatchDay, 'player_ids'>;
+  }
+
+  const { error: appInsertErr } = await supabase.from('match_appearances').insert(
+    uniquePlayerIds.map((player_id) => ({
+      match_day_id: matchDayRow.id,
+      player_id,
+    }))
+  );
+  if (appInsertErr) throw new Error(appInsertErr.message);
+
+  const log = await recordActivityLog({
+    period_id: input.period_id,
+    player_name: `${dateLabel} (${uniquePlayerIds.length} ${
+      uniquePlayerIds.length === 1 ? 'player' : 'players'
+    })`,
+    stat_type: 'match',
+    action: existingRow ? 'updated' : 'added',
+    actor,
+  });
+
+  return {
+    matchDay: { ...matchDayRow, player_ids: uniquePlayerIds },
+    removedMatchDayId: null,
+    log,
+  };
 }
